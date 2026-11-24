@@ -1877,3 +1877,35 @@
   - 202601에만 있는 것은 가장 작은 파일(371만 행, 다른 달 최소의 0.45~0.70배)이다. 이것이 동시에 커지는 해시 표의 시점을 바꾸는지는 재지 않았다 [확인 필요].
   - 원인은 여전히 확정하지 못했다. 다음 후보: 202606을 threads 11·12로 다시 돌려 오늘도 성공하는지 보기(같은 날 재현성), 202601 파일 하나를 빼거나 순서를 바꿔 같은 실패가 나는지 보기.
 - 한계: 각 조건 1회. 1초 표본이라 실패 직전 몇 초의 모양은 거칠다. 장부 밖 몫의 구성, 파티션 수의 실제 값은 재지 않았다.
+
+## 측정 70. DuckDB `memory_limit`를 10GiB·9GiB로 낮춰 생활이동 전체 다시 (handoff_prep_2026-11-24.md 1절, 측정 51 후속, 2026-11-24 12:51~13:16)
+- 왜: 측정 51의 `memory_limit` 16GiB는 예전 예산 20.4GiB x 0.8에서 왔고, 컨테이너 상한이 18GiB로 바뀐 뒤에도 그대로였다(18GiB의 약 89%). "DuckDB는 받은 메모리를 다 쓴다"는 측정 51의 결론이 설정 탓인지 본다.
+- 조건: Ryzen 7 7800X3D, RAM 63GB, Windows 11, Docker Desktop. 계산 컨테이너 `seoul-duckdb-job:2.0.0`(DuckDB 2.0.0), 상한 18GiB·스왑 금지·cpus 12(측정 51과 같음). threads 12(넘치면 그 단계만 4), `--memwatch 5`, 임시 상한 `temp_budget()`. 입력 Iceberg 10달 1,405,791,964행, 스냅샷 `00018-031bd0cb...metadata.json`(측정 51은 `00017`, 행 수 같음). 명령 `docker compose run --rm --no-deps duckdb-job python -u -m measure.duckdb_sql spark_sql/living --per-batch-proc --memory-limit 10GiB|9GiB --threads 12 --memwatch 5 --compare`. 각 1회, 10GiB 다음 바로 9GiB.
+  - 메모리 관측 셋: 자식 프로세스 최대 RSS(실행기 출력), 호스트 `docker stats` 5초(`measure.job_stats`, 측정 51의 "컨테이너 최대"와 같은 방법), 9GiB만 컨테이너 cgroup v1 `memory.stat` 5초(`logs/duckdb_limit/cgstat.sh`, rss와 페이지 캐시를 나눠 봄).
+- 실행 전 예측(`logs/duckdb_limit/prediction.md`, 실행 전에 적음): 10GiB는 완주, 750~1,000초, 컨테이너 최대 11.0~12.5GiB, threads 4 재시도 1~3배치. 9GiB는 완주, 800~1,100초, 10.0~11.5GiB, 재시도 1~4배치.
+- 결과:
+
+| | 측정 51 (16GiB) | 10GiB (56%) | 9GiB (50%) |
+|---|---|---|---|
+| 완주 | 예 | 예 | 예 |
+| 총 시간 | 658.8초 | 712.5초 (+8.2%) | 715.5초 (+8.6%) |
+| 배치 시간 합 / 배치당 | 599.2초 / 48.9~61.5초 (+202601 재시도 83.8초) | 650.3초 / 58.4~70.8초 | 653.0초 / 54.5~77.1초 |
+| threads 4로 다시 돈 배치 | 1 (202601) | **0** | **0** |
+| 자식 최대 RSS | 17.30GiB | **11.08GiB** | **10.00GiB** |
+| `duckdb_memory` 최대 | 16.00GiB | 10.00GiB | 9.00GiB |
+| `HASH_TABLE` 최대(배치) | 15.23GiB | 9.16GiB | 8.20GiB |
+| `ALLOCATOR` 최대(배치) | 1.00~1.15GiB | 1.16~1.32GiB | 1.14~1.34GiB |
+| 임시 최대(배치) | 8.85GiB | 11.29GiB | 11.77GiB |
+| `docker stats` 최대 | 17.62GiB | 15.94GiB | 14.47GiB |
+| Spark 결과와 두 방향 `EXCEPT ALL` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+
+  - 비교 표 행 수는 세 번 모두 `stg.living_commute` 13,782,826, `stg.living_batch_status` 10, `stg.living_quarantine` 31,935,758. 배치 Parquet 합 8.51GB. 요약 `logs/duckdb_batches/duckdb-9e7c67fce619.json`(10GiB), `duckdb-4bd68d0e7c38.json`(9GiB), 출력 `logs/duckdb_limit/`.
+  - **`docker stats` 값은 프로세스 메모리가 아니었다.** 9GiB 실행의 cgroup 기록: `docker stats` 최대 순간(13:05:10)에 `usage − inactive_file` 14.51GiB = rss 9.79GiB + active file 캐시 3.41GiB + 나머지 1.31GiB. cgroup `usage`는 실행 중 18.0GiB(상한)까지 찼고 그 대부분이 페이지 캐시(`total_cache` 최대 8.35GiB, 흘린 임시 파일과 읽은 Parquet)다. 페이지 캐시는 커널이 회수할 수 있어 OOM으로 이어지지 않았다. 측정 51은 프로세스가 17.30GiB를 써서 캐시가 들어설 자리가 없었으므로 `docker stats`가 RSS와 가까웠다(17.62 대 17.30).
+  - 메모리를 16 → 9GiB(−44%)로 줄이자 프로세스 최대 RSS가 17.30 → 10.00GiB(−42%)로 줄었고, 시간은 +8.6%, 흘림은 배치당 최대 8.85 → 11.77GiB로 늘었다. 결과는 같다.
+  - 202601은 두 설정 모두 threads 12에서 넘치지 않았다(측정 51·63에서는 16GiB에서 실패). F-45에 덧붙인다.
+  - 예측과 비교: 완주는 맞았다. 시간은 예측보다 빨랐다(712.5·715.5초, 예측 하한 750·800초). 자식 RSS는 예측 범위 안이었지만 `docker stats`는 예측보다 3~4GiB 컸다(페이지 캐시를 생각하지 않음). 재시도는 0으로 예측(1개 이상)과 달랐다.
+- 해석:
+  - 측정 51의 "DuckDB 컨테이너 17.62GiB"는 엔진이 그만큼 필요해서가 아니라 `memory_limit` 16GiB가 만든 값이다. DuckDB는 상한만큼 쓰고 나머지는 흘린다. 9GiB에서도 같은 결과를 8.6% 느리게 낸다.
+  - Spark의 11.03GiB(측정 52)도 같은 컨테이너 상한 18GiB에서 같은 `docker stats` 방법으로 잰 값이다. 그래서 페이지 캐시가 섞였을 수 있다 [확인 필요: Spark 실행에서 cgroup rss를 나눠 재지 않았다]. 같은 방법끼리 놓으면 DuckDB 9GiB 14.47GiB 대 Spark 11.03GiB, 프로세스 기준이면 DuckDB 10.00GiB 대 Spark [재지 않음](JVM 힙 최대 7.89GB).
+  - 같은 계산 범위 시간은 DuckDB 9GiB 715.5초 대 Spark 1,971초(측정 52)로 여전히 약 2.8배다.
+- 한계: 각 1회. 10GiB와 9GiB를 연달아 돌려 두 번째는 파일 캐시가 데워져 있었을 수 있다. 10GiB 실행은 cgroup을 나눠 재지 않았다. 9GiB보다 낮은 값(예: 6GiB)은 재지 않아 어디서 실패하는지는 모른다.

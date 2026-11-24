@@ -12,7 +12,7 @@ from pathlib import Path
 
 import requests
 
-from common import ROOT, read_env
+from common import ROOT, PermanentError, log_recovery, read_env, run_main
 
 # 이름: (서비스명, 레이크 폴더)
 SERVICES = {
@@ -37,26 +37,29 @@ def parse(body):
 
 def fetch(url):
     """한 쪽을 받아 (루트, 원본 바이트)를 돌려준다. 일시 오류만 재시도한다."""
+    errors = []
     for attempt in range(1, MAX_TRIES + 1):
         try:
             resp = requests.get(url, timeout=30)
         except (requests.ConnectionError, requests.Timeout) as e:
-            error = type(e).__name__  # 예외 메시지에는 키가 든 URL이 있어 이름만 남긴다
+            errors.append(type(e).__name__)  # 예외 메시지에는 키가 든 URL이 있어 이름만 남긴다
         else:
             if resp.status_code == 200:
                 root, code = parse(resp.content)
                 if code == "INFO-000":
+                    if errors:
+                        log_recovery("seoul_api", attempt, errors)
                     return root, resp.content
                 if code not in RETRY_CODES:
-                    raise RuntimeError(f"API 오류 CODE={code}: {resp.content[:300]!r}")
-                error = code
+                    raise PermanentError(f"API 오류 CODE={code}: {resp.content[:300]!r}")
+                errors.append(code)
             elif resp.status_code < 500 and resp.status_code != 429:
-                raise RuntimeError(f"HTTP {resp.status_code} (영구 오류)")  # 본문에 키가 든 경로가 찍힐 수 있어 넣지 않는다
+                raise PermanentError(f"HTTP {resp.status_code}")  # 본문에 키가 든 경로가 찍힐 수 있어 넣지 않는다
             else:
-                error = f"HTTP {resp.status_code}"
+                errors.append(f"HTTP {resp.status_code}")
         if attempt < MAX_TRIES:
             time.sleep(2 ** attempt)
-    raise RuntimeError(f"{MAX_TRIES}번 시도 후 실패: {error}")
+    raise RuntimeError(f"{MAX_TRIES}번 시도 후 실패: {errors[-1]}")
 
 
 def main():
@@ -96,4 +99,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    run_main(main)

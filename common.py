@@ -4,8 +4,11 @@
 예: python -m ingestion.molit_rent offi 11680 202609
 """
 import atexit
+import datetime
+import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -26,6 +29,32 @@ def read_env(name):
         if sep and key.strip() == name:
             return value.strip()
     raise SystemExit(f".env에 {name}가 없습니다")
+
+
+PERMANENT_RC = 3  # dags/api_task.py의 PERMANENT_RC와 같은 값(결정 126). 바꿀 때 둘을 함께 바꾼다
+
+
+class PermanentError(RuntimeError):
+    """다시 시도해도 같은 결과인 오류(HTTP 4xx, API 오류 코드). run_main이 종료 코드 3으로 끝내 Airflow도 재시도하지 않는다(결정 126)."""
+
+
+def run_main(main):
+    """수집 스크립트의 진입점. 영구 오류는 종료 코드 3, 그 밖의 예외는 평소처럼(종료 코드 1, Airflow가 재시도)."""
+    try:
+        main()
+    except PermanentError as e:
+        print(f"영구 오류(재시도하지 않음): {e}", file=sys.stderr)
+        sys.exit(PERMANENT_RC)
+
+
+def log_recovery(script, attempts, errors):
+    """스크립트 안 재시도로 살아난 호출을 logs/retries.log(JSON Lines)에 한 줄 남긴다. 주간 실행 기록의 "자동 복구" 수(결정 126)."""
+    path = ROOT / "logs" / "retries.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {"at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "script": script,
+              "attempts": attempts, "errors": errors}
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def temp_budget(tmp=SCRATCH):

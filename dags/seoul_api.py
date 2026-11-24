@@ -2,13 +2,13 @@
 
 매주 월요일 13:30(한국 시간, molit_rent 약 7분 뒤에 겹치지 않게, 결정 34). 두 출처는 서로 기다리지 않고 따로 돈다. 처리 단위는 수집일 하나(전체 목록 스냅샷)라
 data interval로 고를 기간이 없다. 혼잡도는 원본 표에 담기만 하고, 정제·검증·격리는 wh_load의 dbt가 한다(결정 42). 직전 스냅샷과의 값 비교(결정 7)는 운영 뷰가 맡는다 [이전 중].
-재시도는 스크립트 안에서만(일시 오류만). 두 정제가 모두 끝나면 스테이징 Asset 두 개를 한 번에 갱신해 웨어하우스 DAG가 한 번만 돌게 한다(결정 29).
+재시도는 molit_rent와 같다(결정 126, dags/api_task.py). 두 정제가 모두 끝나면 스테이징 Asset 두 개를 한 번에 갱신해 웨어하우스 DAG가 한 번만 돌게 한다(결정 29).
 """
 import pendulum
-from airflow.providers.standard.operators.bash import BashOperator
 from airflow.sdk import DAG, task
 
 from alerting import notify_failure
+from api_task import RETRY_ARGS, ApiBashOperator
 from assets import RAW_CONGESTION, STG_STATION_MASTER
 
 SOURCES = {  # 이름: (수집 스크립트 인자, 정제 모듈)
@@ -31,8 +31,9 @@ with DAG(
 
     updated = stg_updated()
     for name, (service, module) in SOURCES.items():
-        BashOperator(
+        ApiBashOperator(
             task_id=f"collect_and_clean_{name}",
+            **RETRY_ARGS,
             bash_command=(f'set -euo pipefail; cd /opt/project; D=$(date +%F); '
                           f'python -m ingestion.seoul_api {service} --collected-date "$D"; '
                           f'python -m {module} "$D"'),

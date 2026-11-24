@@ -1539,3 +1539,29 @@
   - 운영 SQL(`spark_sql/living/21_quarantine.sql`)에는 **넣지 않는다**(2026-11-23 사용자 결정). 시간 이득이 흔들림과 구분되지 않는다.
   - 나중에 넣는다면 충돌 키가 많아질 때 broadcast가 커지는 위험이 있다. 크기 검사나 자동 전환을 함께 정해야 한다.
   - 시간 차이를 말하려면 같은 조건 반복이 필요하다.
+
+## 결정 126. API 수집 작업에 Airflow 재시도를 더하고, 슬랙 도착을 시험하고, 놓친 주는 누락으로만 남긴다 (결정 21 재시도 부분을 바꿈, handoff_prep_2026-11-24.md 3절)
+사용자 선택(2026-11-24)
+- 상황: 서류에 "몇 주간 몇 회 실행, 실패 몇 건, 자동 복구 몇 건"을 기록에서 그대로 읽으려면 정기 실행이 쌓여야 한다. 확인해 보니 지시서의 전제 둘이 실제와 달랐다.
+  - 모든 DAG가 `retries: 0`이지만 재시도가 없는 것은 아니다. 결정 21(2026-10-21)에 따라 수집 스크립트(`ingestion/molit_rent.py`, `ingestion/seoul_api.py`)가 일시 오류(연결 오류, 시간 초과, HTTP 5xx·429, 서울 API ERROR-500·600)를 2초, 4초 쉬고 3번까지 시도한다. 다만 재시도로 살아난 경우가 어디에도 남지 않아 "자동 복구 수"를 셀 수 없다.
+  - `SLACK_WEBHOOK_URL`은 이미 `.env`에 있다. 실제 도착은 확인한 기록이 없다(guarantees 3절).
+  - 모든 DAG가 `catchup=False`이고, Airflow는 꺼져 있다.
+- 선택지:
+  - 재시도: 가. 지금대로(스크립트만) + 재시도 기록 한 줄: 영구 오류가 바로 드러나지만 몇 분짜리 장애에는 기회가 없다. 나. API 수집 작업에만 Airflow 재시도: 긴 장애도 버티지만 스크립트 3번 x Airflow 3번이 겹치고 결정 21을 바꾼다. 다. 모든 작업에 Airflow 재시도: 단순하지만 규칙 위반, OOM 같은 영구 실패도 다시 돌아 늦게 드러난다.
+  - 알림: 가. 슬랙 도착 시험 1회. 나. 파일만.
+  - 놓친 주: 가. 누락으로 기록만(catchup=False 유지). 나. catchup=True로 밀린 회차를 채움(한꺼번에 돌고 같은 수집일을 여러 번 덮어씀).
+  - Airflow를 켜는 때: 구현 뒤 / 사용자가 직접.
+- 결정과 이유: **재시도 나, 알림 가, 놓친 주 가, 구현 뒤 켬.**
+  - 재시도 구현: 수집 작업(`molit_rent.collect_and_clean`, `seoul_api.collect_and_clean_*`)만 Airflow `retries` 2, 간격 5분. 영구 오류(스크립트가 재시도 없이 바로 멈추는 오류: HTTP 4xx(429 제외), API 오류 코드)는 스크립트가 종료 코드 3으로 끝내고, DAG가 그 코드를 받으면 Airflow 재시도 없이 바로 실패시킨다(`AirflowFailException`). 일시 오류를 3번 다 쓴 경우와 그 밖의 실패(정제 단계 포함)는 Airflow가 다시 돈다. CLAUDE.md 단계 7의 "일시 오류만 재시도, 영구 오류는 바로 실패"를 Airflow 쪽에서도 지키기 위해서다.
+  - 자동 복구 수: 스크립트 안에서 다시 시도해 살아나면 `logs/retries.log`에 한 줄을 남긴다. Airflow 재시도로 살아난 것은 Airflow 메타데이터(시도 번호 2 이상으로 성공한 작업)에서 읽는다.
+  - 놓친 주: 월요일 정기 회차가 없으면 주간 기록에 "누락"으로만 남긴다. 전월세는 매번 최근 몇 달을 다시 받아 다음 회차가 데이터를 채운다.
+- 검증 (2026-11-24, guarantees.md 5절):
+  - 오프라인: `dags/api_task.py` selftest, `tests/check_retry.py` 통과. DAG 10개가 Airflow 이미지에서 오류 없이 읽힘(구현 중 낸 문자열 오류는 이 검사로 켜기 전에 잡음, F-46).
+  - 일시 오류 [유도]: seoul_api 두 수집 작업이 시도 1 실패 → 5분 뒤 시도 2 성공, 실패 알림 없음, 하류(wh_load, 상품 v2026.11.24)까지 성공.
+  - 실패 알림 [유도]: molit_rent plan 실패 → 파일·표 한 줄씩, 웹훅 요청 예외 없음. 채널 도착은 사용자 확인 [확인 필요].
+  - 정기 실행 시작: 13:35 Airflow 켬. molit_rent(11-23분, 24.6시간 늦게 시작, 작업 152개 1분 37초 성공), seoul_api(11-23분), wh_load 2회, lineage 성공.
+- 결과와 남은 것:
+  - 적용. 바뀐 파일: `common.py`(`PermanentError`, `run_main`, `log_recovery`), `ingestion/molit_rent.py`, `ingestion/seoul_api.py`, `dags/api_task.py`(새), `dags/molit_rent.py`, `dags/seoul_api.py`, `measure/weekly_runs.py`(새), `tests/check_retry.py`(새).
+  - 주간 기록: `python measure/weekly_runs.py`가 Airflow 메타데이터와 `logs/retries.log`에서 주마다 DAG별 실행·성공·실패·늦은 시작·자동 복구·누락을 낸다. 기존 기록으로 10-19 주부터 6주가 나오고, 정기 회차는 6주 모두 있으며(누락 0), 늦은 시작은 최대 84.0시간(11-09분)이다. 이번 주 molit_rent 실패 1은 위 알림 시험이다.
+  - 한계: Airflow 재시도는 수집과 정제를 묶은 작업 전체를 다시 돌리므로, 정제 단계의 결정적 실패(예: item 0개)도 5분 간격으로 2번 더 돈 뒤 실패한다. 자동 복구 판정은 "사람이 최종 실패 전에 손으로 다시 돌린 경우"를 자동 복구로 센다.
+  - 4주 뒤(2026-12-21 주) `weekly_runs.py`로 "몇 주간 몇 회 실행, 실패 몇 건, 자동 복구 몇 건"을 그대로 읽는다. 시험 회차(이번 주 molit_rent 수동 실패, seoul_api 유도 복구 2)는 그때 따로 표시한다.
