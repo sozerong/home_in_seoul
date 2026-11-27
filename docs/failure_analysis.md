@@ -839,3 +839,20 @@
 - 처방과 결과: 해당 줄을 고치고 DAG 10개 모두 오류 없이 읽힘(`import_errors` 비어 있음), `tests.check_retry` 통과(호스트, Airflow 컨테이너).
 - 재발 방지: 공용 모듈을 고친 뒤에는 Airflow 이미지 안에서 `DagBag` 검사를 돌린 다음 켠다. 이번에도 그 검사로 켜기 전에 잡았다.
 - 상태: **고침.**
+
+## F-47. 관문의 "별칭 둘 이상" 검사가 처음 컴파일되자 리니지 추출이 두 번 깨짐 (결정 128 단계 E, 2026-11-27)
+- 태그: 잠복 결함(처음 쓰인 코드 경로)
+- 증상 1: 혼잡도 키 별칭을 넣은 뒤 `lineage.extract --engine spark`가 스키마 추론 단계에서 멈춤. `sqlglot.errors.OptimizeError: Cannot resolve 'k' due to missing source schemas`. dbt build 122개는 통과했다(PostgreSQL은 이 SQL을 문제없이 돌린다).
+- 원인 1: `batch_status_congestion.sql`의 CF1 "같은 묶음의 이름이 한 row에 둘 이상" 검사는 `{% if group | length > 1 %}` 안에 있어 별칭이 없던 동안 한 번도 컴파일되지 않았다(혼잡도·전월세 모두 묶음 길이 1). S1 재현 스크립트(`measure/s1_sql.py`)는 별칭을 넣고 dbt 빌드만 하며 리니지는 추출하지 않는다(그때 관문이 이 검사를 이미 갖고 있었는지는 [확인 필요]). 처음 나온 SQL `(select count(*) from unnest(array[...]) k where r.raw ? k)`에서 `k`는 표 별칭을 값처럼 쓴 PostgreSQL 문법이고, sqlglot의 qualify는 `k`를 컬럼으로 찾다 실패한다.
+- 처방 1: `unnest(...) as k(name) where r.raw ? k.name`. 추출은 끝났으나 회차 54에서 이 파일만 `parse_error: KeyError: ''`(간선 0개). 리니지 추출기(lineage/edges.py)가 함수 출처에 열 별칭이 붙은 하위 쿼리를 풀지 못한다. 관문 판정은 그대로였다(batch_status 차이 0).
+- 처방 2(최종): 하위 쿼리를 없앴다. `((r.raw ? 'DOW_SE')::int + (r.raw ? '요일구분')::int + (r.raw ? '구분')::int) > 1`. 회차 55: 간선 2,779개, 풀지 못한 간선 0. 다시 빌드한 `batch_status`(1,677행), `congestion`, `dong_station`이 바꾸기 전과 두 방향 차이 0. 전월세 관문(`batch_status_rent.sql`)의 같은 줄도 같이 바꿨다.
+- 재발 방지: 매크로의 조건부 분기(`{% if %}`)는 그 조건이 참인 데이터가 생길 때 처음 컴파일된다. 별칭을 더하는 변경 뒤에는 dbt build만 보지 말고 리니지 추출(`ok 아님 0`)까지 본다. 원천 변경 시험 스크립트에도 리니지 추출을 붙이는 것을 고려한다.
+- 상태: **고침.**
+
+## F-48. S1 재현 스크립트가 오늘 전부터 돌지 않았다: 선택 범위와 ②의 기대가 낡음 (결정 128 후속, 2026-11-27)
+- 태그: 측정 코드의 낡음
+- 증상: 결정 128로 바꿔 끼울 글자를 고친 뒤 `measure/s1_sql.py`를 돌리니 ①②③ 모두 종료 코드 1. 처음은 `rent_raw_unknown_keys`, `store_raw_unknown_keys`가 `relation "raw_s1.rent" does not exist`, 두 원본을 뷰로 보이자 `amenity_category_present`가 ERROR(빌드 9분 55초).
+- 원인: 스크립트는 측정 23 때의 모양을 전제했다. (1) `--select stg_dbt source:raw`: 그 뒤 전월세(결정 72)·상가(결정 78) 정제와 원본 시험이 `stg_dbt`와 `source:raw`에 들어와, 혼잡도 원본만 있는 `raw_s1`로는 빌드할 수 없다. (2) ②의 기대 "멈춰야 한다": 결정 75 뒤로 `congestion_raw_keys_present`는 빌드를 멈추는 시험이 아니라 그 배치만 거절하는 관문 검사다. 오늘 바꾼 글자(결정 128)는 세 번째 원인이었을 뿐이다. 이 스크립트를 마지막으로 돌린 날은 [확인 필요].
+- 처방: 선택을 `+congestion +congestion_quarantine source:raw.congestion`(혼잡도 정제와 그 시험 11개)으로 좁히고, ②의 기대를 "빌드 통과, 11-03 배치만 거절(키 검사 포함), 11-03 정제 행 0"으로 바꿨다. 결과는 측정 71 덧붙임: ①②③ 기대대로.
+- 재발 방지: README "원천이 바뀌어도 SQL만 고친다" 줄이 이 스크립트를 재현 명령으로 든다. 재현 명령으로 문서에 적은 스크립트는 관련 설계(관문, 새 출처)가 바뀔 때 함께 돌린다.
+- 상태: **고침.**

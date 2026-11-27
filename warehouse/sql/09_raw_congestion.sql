@@ -6,9 +6,13 @@ CREATE SCHEMA IF NOT EXISTS raw;
 
 CREATE TABLE IF NOT EXISTS raw.congestion (
     collected_date date        NOT NULL,
-    source_file    text        NOT NULL,
+    source_file    text        NOT NULL,   -- 분기 xlsx는 '파일명#시트명'(결정 128)
+    base_date      date,                   -- 기준일. 분기 파일은 파일 이름의 날짜, API는 주지 않아 null(결정 128)
     row_no         integer     NOT NULL,   -- 파일 안에서 몇 번째 row
     raw            jsonb       NOT NULL,   -- row의 자식 태그 전부, 값은 문자열 그대로(공백 포함)
     loaded_at      timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (collected_date, source_file, row_no)
 );
+
+-- 이미 있는 표에 기준일 칸을 더한다(결정 128). 다시 실행해도 된다.
+ALTER TABLE raw.congestion ADD COLUMN IF NOT EXISTS base_date date;

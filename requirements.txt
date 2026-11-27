@@ -4,3 +4,4 @@ pyshp==3.1.6
 pyarrow==26.0.0
 sqlglot==30.31.0
 mcp==2.3.0
+openpyxl==3.1.5

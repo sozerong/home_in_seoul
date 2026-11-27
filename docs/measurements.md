@@ -1909,3 +1909,32 @@
   - Spark의 11.03GiB(측정 52)도 같은 컨테이너 상한 18GiB에서 같은 `docker stats` 방법으로 잰 값이다. 그래서 페이지 캐시가 섞였을 수 있다 [확인 필요: Spark 실행에서 cgroup rss를 나눠 재지 않았다]. 같은 방법끼리 놓으면 DuckDB 9GiB 14.47GiB 대 Spark 11.03GiB, 프로세스 기준이면 DuckDB 10.00GiB 대 Spark [재지 않음](JVM 힙 최대 7.89GB).
   - 같은 계산 범위 시간은 DuckDB 9GiB 715.5초 대 Spark 1,971초(측정 52)로 여전히 약 2.8배다.
 - 한계: 각 1회. 10GiB와 9GiB를 연달아 돌려 두 번째는 파일 캐시가 데워져 있었을 수 있다. 10GiB 실행은 cgroup을 나눠 재지 않았다. 9GiB보다 낮은 값(예: 6GiB)은 재지 않아 어디서 실패하는지는 모른다.
+
+## 측정 71. 실제 원천 형식 변경(혼잡도 2026 분기 xlsx)을 흡수하는 데 고친 줄 수 (결정 128, handoff_congestion_base_date.md 단계 E, 2026-11-27)
+- 왜: 이력서의 "원천 필드명 1개 변경 시 SQL 2줄"(측정 23, S1)은 필드 이름 하나를 일부러 바꾼 시험이다. 실제로 관측된 변경(혼잡도 분기 파일 2025 csv -> 2026 xlsx, 기준일 없는 API의 갱신 멈춤)을 흡수하는 데 계층마다 몇 줄을 고쳤는지 잰다.
+- 조건: Ryzen 7 7800X3D, RAM 63GB, Windows 11, Docker Desktop, PostgreSQL 17 + PostGIS 3.5, dbt-core 1.12.6(Airflow 이미지 3.3.2). 줄 수는 `git diff --numstat`(커밋 c6062a6 대비 작업 트리, 2026-11-27 단계 E 시점). 추가/삭제 줄 수이며 주석 줄도 센다. 받는 쪽 Python·원본 DDL·requirements는 같은 날 대화 세션이 만든 변경까지 포함한다. 같은 작업 트리의 `agent/run.py`(다른 작업의 변경)와 기록 문서(decisions, measurements 등)는 뺐다.
+- 결과:
+
+| 계층 | 파일 | 추가 / 삭제 | 왜 고쳤나 |
+|---|---|---|---|
+| 받는 쪽 Python | `transform/congestion_raw.py`, `requirements.txt` | 70 / 15 | 형식: XML만 읽었다. csv(CP949)와 xlsx(시트 3개)를 읽고 기준일을 파일 이름에서 채운다. xlsx 라이브러리 추가 |
+| 원본 DDL | `warehouse/sql/09_raw_congestion.sql` | 5 / 1 | 기준일: `base_date` 칸 |
+| 키 별칭 매크로 | `macros/congestion_keys.sql` | 30 / 6 | 이름: 신원 키 5개, 시간 키 39개가 모두 다른 이름. 시각 대응(`congestion_slot`)과 배치 키(`congestion_batch_key`) 매크로 |
+| 정제 SQL | `congestion_rows`, `congestion_cells`, `congestion`, `congestion_quarantine` | 23 / 19 | 이름: coalesce 5줄. 시각을 키 글자 위치(`substr(key, 5, 2)`)로 읽던 것을 대응으로. 기준일을 끝까지 낸다. 격리에 그 row가 쓴 이름을 담는다 |
+| 관문 SQL | `batch_status_congestion` | 27 / 23 | 기준일·시트 구조: 같은 수집일 폴더에 API와 분기 파일 5개가 함께 와 배치를 (수집일, 기준일)로 나눈다. CF4는 API끼리만, CF2는 시각으로 |
+| 하류 SQL | `wh/fact_congestion`, `mart/dong_station` | 9 / 4 | 기준일: 최신을 수집일이 아니라 기준일로 고른다. 기준일 칸 |
+| 계약·상품 | `warehouse/export_product.py`, `docs/data_contract.md`, `warehouse/site/index.html` | 5 / 3 | 기준일: manifest `sources.congestion_base_date`, 변경 기록, 화면 이름표 |
+| 시험 | `stg_dbt/stg_dbt.yml` | 66 / 48 | 단위 시험 4개에 base_date 입력과 csv·xlsx 이름 경우를 더함(대부분 입력 행에 칸 하나가 늘어 줄 전체가 바뀜) |
+| 운영 주변 | `agent/sandbox.py`, `ui/pipelines.toml` | 4 / 4 | 에이전트 G5의 배치 키, 화면의 관문 설명 |
+| 합계 | 17개 파일 | 239 / 123 | |
+| (같은 원인 예방) | `batch_status_rent.sql` | 1 / 1 | F-47의 같은 줄. 전월세 결과 그대로 |
+
+- 나란히: S1 시험(측정 23)은 매크로 별칭 1줄 + coalesce 1줄 = 2줄. 이번에 "이름 대응" 몫만 떼면 신원 키 coalesce 5줄 + 매크로 묶음이다. 나머지는 이름 바꿈이 아닌 세 가지 때문이다.
+  - 형식: 원천이 XML에서 csv·xlsx로 바뀌어 받는 쪽 Python이 커졌다(70줄). "SQL만 고친다"는 원본 표가 jsonb 한 칸이라 받는 쪽이 파싱만 하는 경우에 한한다. 파일 형식이 바뀌면 받는 쪽은 고쳐야 한다.
+  - 시트 구조: 파일 하나가 요일 시트 3개로 나뉘어 row 번호와 출처 이름(`파일명#시트명`)을 시트마다 둔다. 받는 쪽 몫.
+  - 기준일: 원천이 기준일을 주지 않아(API) 처리 단위가 수집일이었는데, 같은 수집일에 분기 여러 개가 들어오자 관문, 하류, 상품까지 단위를 바꿔야 했다. 줄 수의 대부분(관문 50, 하류 13, 계약 8, 시험 일부)이 여기다.
+- 같음 증명(V1~V4)은 결정 128 검증 칸과 guarantees.md 6절. V2 0 / 0(521,352행), V1 0 / 0(65,169칸), V3 xlsx 두 분기 65,169칸 모두 통과, V4 혼잡도 밖 칸 0 / 0, `am_peak_congestion` 416/426행 바뀜.
+- 시간: 전체 dbt build 122개, 이번에 4회 돌림. 첫 회 `time` 3분 18.8초, 나머지 3회는 dbt 로그의 "Found"부터 "Done"까지 3분 15초, 3분 16초, 3분 18초(같은 PC). 바꾸기 전 빌드 시간은 이번에 재지 않았다.
+- 한계: 줄 수는 고친 사람(Claude Code)과 설계(CASE 대응, 매크로 배치 키)에 따라 달라진다. 주석 줄을 함께 센다. 형식 변경 한 번(2025 -> 2026)이고, 다음 분기 파일이 또 바뀌면 다시 잰다.
+- 덧붙임(같은 날, S1 재현 `python -m measure.s1_sql` 다시 돌림, 1회): 이름 별칭이 세 원천 몫으로 늘어난 뒤에도 가정 변경(`DPTRE_STTN` -> `STTN_NM`)을 흡수하는 데 고칠 곳은 두 줄(매크로 묶음에 이름 하나, coalesce에 하나)이다. ① 대조군: 통과 11/11, 10-21 391,014행(배치 6개) + 11-03 65,169행, 실제 stg_dbt와 차이 0. ② 개명 + 지금 코드: 빌드는 통과하고 11-03 배치만 거절(`congestion_raw_keys_present`, `congestion_quarantine_ratio`), `congestion_raw_unknown_keys` WARN 1. ③ 두 줄 고침: 통과 11/11, 두 수집일 모두 처리, 역 이름 빈 행 0, 실제 stg_dbt와 차이 0. 각 10~12초. 측정 23과 달리 ②가 "멈춤"이 아니라 "그 배치만 거절"인 것은 결정 75 때문이다(F-48).
+- 덧붙임(같은 날, `python -m measure.raw_shape_check`, 1회): 통과. 2026-10-21은 키 집합이 셋(API, csv, xlsx)이라 세 줄로 나온다(items 1,671 / 5,013 / 3,342).

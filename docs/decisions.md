@@ -1558,10 +1558,59 @@
 - 검증 (2026-11-24, guarantees.md 5절):
   - 오프라인: `dags/api_task.py` selftest, `tests/check_retry.py` 통과. DAG 10개가 Airflow 이미지에서 오류 없이 읽힘(구현 중 낸 문자열 오류는 이 검사로 켜기 전에 잡음, F-46).
   - 일시 오류 [유도]: seoul_api 두 수집 작업이 시도 1 실패 → 5분 뒤 시도 2 성공, 실패 알림 없음, 하류(wh_load, 상품 v2026.11.24)까지 성공.
-  - 실패 알림 [유도]: molit_rent plan 실패 → 파일·표 한 줄씩, 웹훅 요청 예외 없음. 채널 도착은 사용자 확인 [확인 필요].
+  - 실패 알림 [유도]: molit_rent plan 실패 → 파일·표 한 줄씩, 웹훅 요청 예외 없음, 슬랙 채널 도착을 사용자가 확인함.
   - 정기 실행 시작: 13:35 Airflow 켬. molit_rent(11-23분, 24.6시간 늦게 시작, 작업 152개 1분 37초 성공), seoul_api(11-23분), wh_load 2회, lineage 성공.
+  - 리니지 지도(lineage MCP `run_diff`, `lineage.run`): wh_load 뒤 Asset으로 회차 52(13:41), 53(13:47)이 돌았다. 회차 53 간선 2,667개로 회차 51(결정 124)과 같고, 직전 회차와 차이 0(추가 0, 삭제 0). 컴파일 SQL 해시 `e9566ce2`가 회차 50~53과 빌드 26에서 모두 같다. 이번 변경은 수집 Python과 DAG뿐이라 SQL 지도에는 나타나지 않는다(지도는 SQL에 적힌 의존만 본다, 측정 20). `stale` true는 커밋 안 된 변경 위에서 돌아 `clean`이 false라서다.
 - 결과와 남은 것:
   - 적용. 바뀐 파일: `common.py`(`PermanentError`, `run_main`, `log_recovery`), `ingestion/molit_rent.py`, `ingestion/seoul_api.py`, `dags/api_task.py`(새), `dags/molit_rent.py`, `dags/seoul_api.py`, `measure/weekly_runs.py`(새), `tests/check_retry.py`(새).
   - 주간 기록: `python measure/weekly_runs.py`가 Airflow 메타데이터와 `logs/retries.log`에서 주마다 DAG별 실행·성공·실패·늦은 시작·자동 복구·누락을 낸다. 기존 기록으로 10-19 주부터 6주가 나오고, 정기 회차는 6주 모두 있으며(누락 0), 늦은 시작은 최대 84.0시간(11-09분)이다. 이번 주 molit_rent 실패 1은 위 알림 시험이다.
   - 한계: Airflow 재시도는 수집과 정제를 묶은 작업 전체를 다시 돌리므로, 정제 단계의 결정적 실패(예: item 0개)도 5분 간격으로 2번 더 돈 뒤 실패한다. 자동 복구 판정은 "사람이 최종 실패 전에 손으로 다시 돌린 경우"를 자동 복구로 센다.
   - 4주 뒤(2026-12-21 주) `weekly_runs.py`로 "몇 주간 몇 회 실행, 실패 몇 건, 자동 복구 몇 건"을 그대로 읽는다. 시험 회차(이번 주 molit_rent 수동 실패, seoul_api 유도 복구 2)는 그때 따로 표시한다.
+
+## 결정 127. 평가 데이터로 만든 에이전트 수정안은 판정과 상관없이 초안 PR로 연다 (talk_points.md 포인트 3 08의 [결정 필요])
+사용자 선택(2026-11-27, "추천대로 5개 진행해줘"의 5B)
+- 상황: PR #2(커밋 aafb78d)는 평가 데이터 `EVAL_DATA["S1"]`의 가상 개명을 원인으로 적은 수정안이었는데, PR 본문에 평가 데이터라는 표시가 없어 main에 합쳐졌다가 결정 124에서 되돌렸다. 그때 `publish()`는 판정이 fail일 때만 초안으로 열었고, 평가 사례도 `--publish`를 주면 일반 PR로 열렸다.
+- 선택지:
+  - A. 표시만(제목 [평가], 라벨): 장점은 가장 작은 변경. 단점은 사람이 놓치면 다시 병합될 수 있음.
+  - B. 평가 실행은 초안 PR + 표시: 장점은 GitHub이 초안 PR의 병합을 막아 겪은 일을 구조로 막음, 한두 줄. 단점은 사람이 초안을 해제하면 보호가 사라짐.
+  - C. 표시 + CI 체크로 병합 차단: 장점은 가장 단단함. 단점은 Actions 체크와 브랜치 보호 설정이 더 필요함.
+- 결정과 이유: B. `agent/run.py`에 `pr_meta()`를 두고, `--data`가 real이 아니면 판정과 상관없이 draft=True, 제목 앞 "[평가] ", 라벨 `evaluation`. `pr_text()` 첫 줄에 "평가 데이터로 만든 수정안, 병합하지 않음" 안내. 실데이터(real)는 이전과 같다(fail만 초안, needs_decision은 라벨). 이미 main 직접 push는 저장소 규칙으로 막혀 있어(측정의 A5 2회째, GH013) 남은 길은 PR 병합뿐이었다.
+- 검증 (2026-11-27): `agent/run.py --selftest`에 세 줄을 더했다(평가 S1 pass → 초안·[평가]·evaluation·본문 안내, real pass → 일반 PR·라벨 없음, real fail → 초안). 이 PC의 확인 셸에 psycopg가 없어 전체 selftest는 돌리지 못했고, `pr_meta`·`pr_text`만 떼어 같은 단언을 돌려 통과했다. 컨테이너 전체 selftest는 사용자 확인 명령: `docker compose run --rm --no-deps agent-job python -m agent.run --selftest`.
+- 결과와 남은 것: 바뀐 파일 `agent/run.py`(18줄 추가, 4줄 삭제). GitHub에 없는 라벨은 라벨 추가 API가 새로 만든다 [확인 필요: 첫 평가 PR에서 확인]. 실제 GitHub 초안 PR 생성은 아직 돌리지 않았다(다음 `--publish` 평가 때 확인). 이미 열린 PR #2는 병합된 뒤라 바뀌지 않는다.
+
+## 결정 128. 원천 변경 시험을 실제 혼잡도 형식 변경(2026 분기 xlsx)으로 다시 하고, 원본 표에 기준일을 둔다 [진행 중] (talk_points.md 포인트 2 08의 [결정 필요])
+사용자 선택(2026-11-27, "추천대로 5개 진행해줘"의 4A)
+- 상황: 이력서의 "원천 필드명 1개 변경 시 SQL 2줄"은 필드명을 일부러 바꾼 시험 데이터(S1)에서 잰 값이다. 파이프라인이 읽는 원천은 관측 기간에 필드 변경이 0회였고, 실제 형식 변경은 혼잡도 분기 파일에서만 관측됐다(data_sources.md 5절). API는 20251130 분기에서 갱신이 멈췄고 기준일을 주지 않는다.
+- 선택지(2026-11-26): A 실제 xlsx로 다시 시험 / B 리니지로 영향 조회만 / C 그대로 두고 서류에 가정 시험이라고 명시. A를 골랐다.
+- 2026-11-27 실제 파일 확인(읽기만, lake/seoul_subway_congestion/collected_date=2026-10-21):
+  - 20260331.xlsx, 20260630.xlsx 모두 시트 3개(평일, 토요일, 일요일), 시트마다 머리 1줄 + 557행, 열 44개(신원 5 + 시간 39). 3 x 557 = 1,671행으로 API 행 수와 같다.
+  - 신원 키 5개가 모두 다른 이름이다: 구분, 호선, 역번호, 역명, 상하구분(API: DOW_SE, LINE, STTN_NO, DPTRE_STTN, UP_DOWN_SE). 시간 키 39개도 모두 다른 꼴이다(05:30~06:00 ... 24:30~25:00, API: TIME0530 ... TIME0030).
+  - 값의 타입이 섞여 있다: 역번호가 평일 시트에서는 글자('150'), 토요일·일요일 시트에서는 숫자(150). 혼잡도 값은 소수 15자리 안팎의 실수(API는 소수 1자리 글자).
+  - 지금 구조가 이 변경을 흡수하지 못하는 곳(코드 읽기로 찾음, 실행 전): 받는 쪽은 XML만 읽고(transform/congestion_raw.py) 작업 이미지에 xlsx 라이브러리가 없다(requirements.txt, Dockerfile). SQL은 시간 키에 별칭이 없고(macros/congestion_keys.sql "시간 키는 별칭 없음"), 30분 구간을 키 글자 위치로 읽는다(stg_dbt/congestion.sql substr(key, 5, 2)). 처리 단위가 수집일 하나라 같은 수집일 폴더의 XML과 xlsx가 서로를 지운다. 하류는 max(collected_date)를 최신으로 본다(wh/fact_congestion.sql 6행)라 늦게 받은 API(옛 분기)가 새 분기를 덮을 수 있다.
+- 처리 단위와 기준일 선택지(2026-11-27):
+  - A. 분기 파일을 별도 수집일로 적재(표 구조 그대로): 가장 작다. 다음에 받은 API(옛 분기)가 새 수집일로 새 분기를 덮는 문제가 남고, 기준일은 파일 이름에만 있다.
+  - B. 원본 표에 기준일 칸을 두고 관문·하류가 기준일로 최신을 고르고 상품에 기준일을 보임: 옛 값을 최신으로 보이는 실제 문제까지 해결한다. 고칠 곳이 원본 표부터 상품 계약까지 이어진다.
+  - C. 혼잡도 원천을 API에서 분기 파일로 교체: A의 문제가 사라지지만 상품에 기준일은 여전히 없고 API 경로와의 비교가 끊긴다.
+- 결정과 이유: B(사용자 2026-11-27 "추천대로 하자"). 실제 변경이 이름 바꿈이 아니라 "기준일을 주지 않는 원천이 형식을 바꾸고 갱신을 멈춘 것"이었고, 그 문제를 감춘 채 이름 대응만 시험하면 시험이 다시 가정이 된다.
+- 진행(2026-11-27, 받는 쪽 단계, 대화 세션): `transform/congestion_raw.py`가 같은 수집일 폴더의 XML, csv(CP949), xlsx(시트 3개, source_file은 '파일명#시트명')를 읽고 base_date를 파일 이름에서 채움. `warehouse/sql/09_raw_congestion.sql`에 base_date. `requirements.txt`에 openpyxl==3.1.5. DB 없이 확인: 2026-10-21 수집일 10,026행(파일 11개, 모두 키 44개), 20251130 분기 API와 csv 1,671행이 위치 대응·공백 제거 후 같음, xlsx 역번호 모두 숫자 글자, 시간 칸 130,338개 모두 숫자.
+- 진행(2026-11-27, 지시서 단계 A~E, Claude Code):
+  - A: Airflow 이미지를 openpyxl 3.1.5로 다시 빌드하고 Airflow 구성 요소 4개를 새 이미지로 다시 띄움. `09_raw_congestion.sql` 적용, `raw.congestion.base_date` 추가(기존 13,368행 모두 null). 비교 기준 `keep.congestion_pre_d128`(521,352행), `keep.fact_congestion_pre_d128`(65,169행), `keep.dong_station_pre_d128`(426행), 수집일별 원본 행 수 `keep.raw_congestion_pre_d128_counts`.
+  - B: 신원 키 묶음에 csv·xlsx 이름(API, csv, xlsx 순, 같은 이름은 한 번), 시간 키 39묶음마다 세 이름. 시각은 키 글자 위치가 아니라 매크로 `congestion_slot`(묶음 -> 시각 CASE)에서 받는다.
+  - C: 관문 배치 = (수집일, 기준일). batch_key는 API가 '2026-10-21', 분기 파일이 '2026-10-21/2026-06-30'(매크로 `congestion_batch_key`, 관문과 정제·격리·하류가 같은 식). period = 기준일. CF2 중복은 (수집일, 기준일, 요일, 호선, 역번호, 방향, 시각)으로 센다.
+  - D: `fact_congestion`이 기준일이 큰 배치, 같으면 수집일이 늦은 배치 하나를 고른다(API는 맨 뒤). `dong_station.congestion_base_date`, 상품 manifest `sources.congestion_base_date`.
+- 판단(구현 중, 지시서와 다르게 한 곳):
+  - 시각 대응: 지시서는 "(키, 시각) 대응 표와 조인"이었으나 CASE 식으로 했다. 리니지 파서가 jsonb 키를 `t.key` 한 컬럼으로 보므로 표가 늘지 않고 파서가 풀지 못할 VALUES 출처가 생기지 않는다. 뜻은 같다(단위 시험 `congestion_cells_parse`가 세 이름 모두 같은 시각으로 풀리는지 본다).
+  - CF4(원본 10% 넘게 줄어듦): API 배치(기준일 null)끼리만 수집일 순서로 견준다. 분기 파일은 기준일마다 한 배치라 견줄 직전 배치가 없어 검사하지 않는다(지시서대로). 그 대가: 같은 분기 파일을 다른 날 다시 받았는데 행이 줄어도 이 검사로는 잡히지 않는다. 키 검사(CF1), 중복(CF2), 격리 비율(CF3)은 분기 파일에도 그대로 걸린다.
+  - 상품 계약: `dong_station`은 상품 표가 아니고, 상품(`dong_profile`)에는 혼잡도 수집일도 컬럼이 아니라 manifest `sources`에 있다. 그래서 기준일도 컬럼이 아니라 manifest `sources.congestion_base_date`로 보였다. `product_contract.json`, `public_columns.json`은 바꾸지 않았다(상품 스키마 그대로, 계약 검사 통과). 공개 사이트 화면 이름표(`warehouse/site/index.html` LABELS)에 한 줄 더했다. 사이트 배포와 데이터 버전 공개는 하지 않았다(결정 119, [사용자 결정]).
+  - 같은 원인 예방: 관문의 "별칭 둘 이상" 검사가 별칭이 처음 생기면서 처음 컴파일됐고 리니지 추출을 두 번 깨뜨렸다(failure_analysis F-47). 하위 쿼리 없이 `(raw ? 'a')::int + (raw ? 'b')::int > 1`로 바꿨고, 전월세 관문(`batch_status_rent.sql`)의 같은 줄도 같이 바꿨다(전월세는 아직 별칭이 없어 결과 그대로, 빌드 뒤 batch_status 1,677행 차이 0).
+  - `agent/sandbox.py` G5의 혼잡도 배치 키를 관문과 같은 식으로 바꿨다. `collected_date::text` 그대로면 분기 파일 배치가 승인 목록과 맞지 않아 G5 비교에서 조용히 빠진다.
+- 검증(2026-11-27, 조건: 2026-10-21 수집일 API 1,671행 + 분기 파일 5개 8,355행, PostgreSQL 17 + PostGIS 3.5, dbt-core 1.12.6):
+  - V2(키 별칭 뒤 API만 있는 상태): `stg_dbt_build.congestion` 521,352행과 `keep.congestion_pre_d128`가 옛 11개 칸 두 방향 `EXCEPT ALL` 0 / 0. base_date는 모두 null. 단위 시험 7개와 dbt 122개 통과.
+  - 다시 적재: 10,026행(API 1,671 + 기준일 5개 x 1,671). 같은 수집일을 한 번 더 넣어도 행 수와 원본 해시(md5) 같음.
+  - 관문: 2026-10-21 배치 6개(API 1, 기준일 5) 모두 승인. 전체 혼잡도 배치 13개 모두 승인.
+  - V1: 기준일 20251130(csv)과 같은 수집일 API의 정제 결과(요일, 호선, 역번호, 역 이름, 방향, 시각, 혼잡도) 두 방향 `EXCEPT ALL` 0 / 0(각 65,169칸).
+  - V3: xlsx 20260331, 20260630 모두 칸 65,169개 전부 통과(숫자 아님 0, 범위 밖 0), (호선, 역번호) 282개, 요일 3개. csv 3개도 같음.
+  - V4: `fact_congestion`이 기준일 2026-06-30 / 수집일 2026-10-21 배치 65,169행. `dong_station` 혼잡도 칸 말고 9개 칸(가장 가까운 역, 가장 가까운 혼잡도 역, 거리) 두 방향 0 / 0. `am_peak_congestion` 426행 중 416행 바뀜(새 - 옛 평균 -1.54, 범위 -17.4 ~ +7.5). `congestion_collected_date`는 2026-11-24 -> 2026-10-21(분기 파일을 받은 날).
+  - 역 대응 시험(`congestion_station_all_mapped`, `map_congestion_station_pair_unique`) 통과. 2026 xlsx의 (호선, 역번호, 역 이름) 조합이 API와 모두 같다(차이 0).
+  - 리니지 회차 55(엔진 spark, 간선 2,779개, 풀지 못한 간선 0): `raw.congestion.base_date` -> `mart.dong_station.congestion_base_date` 값 경로, `raw.역명` -> `stg_dbt.congestion.sttn_nm` 값 경로, `congestion_base_date`의 상류에 xlsx·csv 신원 키 10개가 모두 보인다.
+- 결과와 남은 것: 측정 71. 스키마를 교체해 운영 `stg_dbt`, `wh`, `mart`가 새 결과다(상품 내보내기는 하지 않음). [사용자 결정] 서류 문장(이력서 항목2, 오답1), API 혼잡도 수집 중단 여부, 새 분기 파생값 공개 여부. 측정 스크립트 2개는 사용자 승인(2026-11-27 "둘 다 고쳐 줘") 뒤 고침: `measure/raw_shape_check.py`는 칸을 이름으로 적어 통과, `measure/s1_sql.py`는 바꿔 끼울 글자를 새 묶음에 맞추고 오늘 전부터 어긋나 있던 두 곳(F-48)을 고쳐 통과(측정 71 덧붙임).

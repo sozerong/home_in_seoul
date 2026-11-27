@@ -22,10 +22,12 @@ def main():
             conn.execute("DROP SCHEMA IF EXISTS raw_t CASCADE; CREATE SCHEMA raw_t")
             conn.execute("CREATE VIEW raw_t.rent AS SELECT * FROM raw.rent")
             conn.execute("CREATE VIEW raw_t.sbiz_store AS SELECT * FROM raw.sbiz_store")
+            # 칸을 이름으로 적는다: base_date(결정 128)는 새로 만든 표와 ALTER로 더한 표에서 칸 위치가 다르다
+            cols = "collected_date, source_file, base_date, row_no, raw, loaded_at"
             conn.execute(f"""CREATE VIEW raw_t.congestion AS
-                SELECT * FROM raw.congestion
-                UNION ALL SELECT * FROM raw.congestion WHERE collected_date = '{day}'
-                UNION ALL SELECT '2099-01-01'::date, source_file, row_no, (raw - 'LINE') || jsonb_build_object('LINE_NM', raw -> 'LINE'),
+                SELECT {cols} FROM raw.congestion
+                UNION ALL SELECT {cols} FROM raw.congestion WHERE collected_date = '{day}'
+                UNION ALL SELECT '2099-01-01'::date, source_file, base_date, row_no, (raw - 'LINE') || jsonb_build_object('LINE_NM', raw -> 'LINE'),
                                  loaded_at FROM raw.congestion WHERE collected_date = '{day}'""")
             out = subprocess.run([DBT, "run", "--select", "raw_shape", "--vars", json.dumps({"raw_schema": "raw_t", "build_suffix": "_t"}),
                                   "--target-path", "target/t", "--log-path", "logs/t"], cwd=DBT_DIR, capture_output=True, text=True)

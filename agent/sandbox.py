@@ -23,7 +23,7 @@ KEYS = {"dong_profile": ["dong_id"], "commute_od": ["origin_dong_id", "dest_dong
         "dong_mois_map": ["mois_dong_cd"], "rent_listing": []}  # rent_listing은 거래 고유 키가 없다
 # 출처마다: 원본 표, 정제 표, 격리 표, batch_status.batch_key와 같은 식 (batch_status_*.sql, rent_batch_key 매크로)
 SOURCES = {
-    "congestion": ("raw.congestion", "congestion", "congestion_quarantine", "collected_date::text"),
+    "congestion": ("raw.congestion", "congestion", "congestion_quarantine", "collected_date::text || coalesce('/' || base_date::text, '')"),
     "rent": ("raw.rent", "rent", "rent_quarantine", "concat_ws('/', source_type, collected_date, sgg_cd, deal_ymd)"),
     "store": ("raw.sbiz_store", "store", "store_quarantine", "concat_ws('/', collected_date, source_file)"),
 }

@@ -117,6 +117,7 @@ def main():
             UNION ALL SELECT 'commute_months', string_agg(DISTINCT m, ',' ORDER BY m)  -- 마트가 실제로 쓴 달 (결정 36)
                       FROM mart.commute_od, unnest(string_to_array(target_months, ',')) m
             UNION ALL SELECT 'congestion_collected_date', max(collected_date)::text FROM wh.fact_congestion
+            UNION ALL SELECT 'congestion_base_date', max(base_date)::text FROM wh.fact_congestion  -- 분기 파일 날짜, API뿐이면 null(결정 128)
             UNION ALL SELECT 'store_collected_date', max(collected_date)::text FROM wh.fact_store
             UNION ALL SELECT 'boundary_base_date', max(boundary_base_date)::text FROM wh.dim_dong""").fetchall())
         manifest["quality"] = dict(conn.execute("""

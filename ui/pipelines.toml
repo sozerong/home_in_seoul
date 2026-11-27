@@ -61,11 +61,11 @@ collect = "python -m ingestion.seoul_api <service> --collected-date $D"
 lake = "lake/seoul_subway_congestion/collected_date=YYYY-MM-DD/"
 [pipeline.form.parse]
 module = "transform.congestion_raw"
-rule = "파싱만. 쓰는 필드를 고르지 않는다"
+rule = "파싱만. 쓰는 필드를 고르지 않는다. API XML과 분기 csv·xlsx(기준일은 파일 이름, 결정 128)"
 key = "(collected_date, source_file, row_no)"
 [pipeline.form.gate]
-batch_key = "collected_date"
-checks = "keys_present, raw_shrink(10%), cell_unique, quarantine_ratio(5%)"
+batch_key = "(collected_date, base_date)"
+checks = "keys_present, raw_shrink(10%, API 배치만), cell_unique, quarantine_ratio(5%)"
 warn_only = "raw_unknown_keys"
 on_reject = "그 배치만 빠지고 직전 승인 배치 사용"
 [pipeline.form.clean]
