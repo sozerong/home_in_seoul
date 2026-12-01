@@ -856,3 +856,11 @@
 - 처방: 선택을 `+congestion +congestion_quarantine source:raw.congestion`(혼잡도 정제와 그 시험 11개)으로 좁히고, ②의 기대를 "빌드 통과, 11-03 배치만 거절(키 검사 포함), 11-03 정제 행 0"으로 바꿨다. 결과는 측정 71 덧붙임: ①②③ 기대대로.
 - 재발 방지: README "원천이 바뀌어도 SQL만 고친다" 줄이 이 스크립트를 재현 명령으로 든다. 재현 명령으로 문서에 적은 스크립트는 관련 설계(관문, 새 출처)가 바뀔 때 함께 돌린다.
 - 상태: **고침.**
+
+## F-49. 결정 126의 DAG 도우미가 CI의 가짜 Airflow에서 읽히지 않아 PR CI가 실패 (2026-12-01)
+- 태그: 시험 환경과 실제 환경의 차이(F-35와 같은 종류)
+- 증상: 브랜치 `ops/2026-11-24`를 처음 push하고 PR #8을 열자 `ci / check`가 push와 pull_request 모두 실패. `tests.test_ui_pipelines`에서 `ModuleNotFoundError: No module named 'airflow.sdk.exceptions'; 'airflow.sdk' is not a package`(dags/api_task.py 10행). 실패 뒤 단계(공개 사이트 시험, dbt parse)는 돌지 않았다.
+- 원인: 이 시험은 Airflow 없이 DAG 파일을 실행하려고 `airflow.sdk` 등을 MagicMock 모듈로 바꿔 끼운다. 결정 126(커밋 c6062a6)이 더한 `dags/api_task.py`는 (1) 가짜 목록에 없는 `airflow.sdk.exceptions`를 불러오고, (2) `BashOperator`를 상속하며(MagicMock 인스턴스는 부모 클래스로 쓸 수 없다), (3) `molit_rent.py`가 그 클래스의 `partial`을 부른다. 결정 126 작업 때는 Airflow 컨테이너에서만 확인했고 이 시험은 돌리지 않았다. 브랜치를 그동안 push하지 않아 CI가 처음 돈 것이 오늘이다.
+- 처방: `tests/test_ui_pipelines.py`의 가짜 목록에 `airflow.sdk.exceptions`를 더하고, `BashOperator`를 MagicMock을 상속한 클래스(클래스에서 `partial`을 부를 수 있음)로 둔다. DockerOperator(F-35)와 같은 방식이다. 새 가상환경에 requirements.txt만 깔아 CI의 단계를 그대로 돌려 확인: 단위 시험 전부, `rent_fingerprint --selftest`, 공개 사이트 사이트만 시험 통과. `dbt parse`는 돌리지 않았다(같은 날 dbt build 122개 통과).
+- 재발 방지: DAG 파일에 새 import나 상속을 더하면 `python -m tests.test_ui_pipelines`를 같이 돌린다. 브랜치를 오래 push하지 않으면 CI가 늦게 돌아 원인 커밋과 발견 사이가 벌어진다(이번에 1주).
+- 상태: **고침**(PR CI 재실행 결과는 push 뒤 확인).

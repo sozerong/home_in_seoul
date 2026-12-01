@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-FAKE = ["airflow", "airflow.sdk", "airflow.providers", "airflow.providers.standard",
+FAKE = ["airflow", "airflow.sdk", "airflow.sdk.exceptions", "airflow.providers",  # exceptions: dags/api_task.py(결정 126, F-49) "airflow.providers.standard",
         "airflow.providers.standard.operators", "airflow.providers.standard.operators.bash", "pendulum",
         "airflow.providers.docker", "airflow.providers.docker.operators", "airflow.providers.docker.operators.docker",
         "docker", "docker.types",
@@ -37,6 +37,10 @@ def code_schedules(dag_dir=ROOT / "dags"):
     fakes["airflow.sdk"].DAG = DAG
     # dags/jobs.py가 상속한다(class JobOperator(DockerOperator)). MagicMock은 부모 클래스로 쓸 수 없어 빈 클래스를 둔다(F-35)
     fakes["airflow.providers.docker.operators.docker"].DockerOperator = type("DockerOperator", (), {"__init__": lambda self, *a, **k: None})
+    # dags/api_task.py가 상속하고(class ApiBashOperator(BashOperator)) molit_rent.py가 ApiBashOperator.partial(...)을 부른다(결정 126, F-49).
+    # 인스턴스는 MagicMock처럼 >>로 잇고, 클래스에서 partial을 부를 수 있어야 한다
+    fakes["airflow.providers.standard.operators.bash"].BashOperator = type(
+        "BashOperator", (mock.MagicMock,), {"partial": classmethod(lambda cls, *a, **k: mock.MagicMock())})
     # dags/jobs.py가 DAG를 읽을 때 쓰는 compose 환경 변수(마운트 호스트 경로, 계산 컨테이너에 넘길 DB 값). 값은 시험에 쓰이지 않는다
     env = {"HOST_PROJECT_DIR": "/ci", "DATABASE_URL": "ci-unused", "POSTGRES_PASSWORD": "ci-unused"}
     with mock.patch.dict(sys.modules, fakes), mock.patch.object(sys, "path", [str(dag_dir), *sys.path]), \
