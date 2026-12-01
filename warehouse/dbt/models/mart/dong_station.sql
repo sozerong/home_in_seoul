@@ -23,7 +23,8 @@ select c.dong_id,
        k.bldn_id as nearest_congestion_station_id, k.bldn_nm as nearest_congestion_station_nm, k.route as nearest_congestion_station_route,
        round(ST_Distance(k.point, c.p)::numeric) as nearest_congestion_station_distance_m,
        pk.am_peak_congestion,
-       (select max(collected_date) from {{ ref('fact_congestion') }}) as congestion_collected_date
+       (select max(collected_date) from {{ ref('fact_congestion') }}) as congestion_collected_date,
+       (select max(base_date) from {{ ref('fact_congestion') }}) as congestion_base_date  -- 혼잡도 값의 분기 기준일. API만 있으면 null(결정 128)
 from c
 cross join lateral (select s.* from {{ ref('dim_station') }} s order by s.point <-> c.p limit 1) a
 cross join lateral (select s.* from {{ ref('dim_station') }} s where s.bldn_id in (select bldn_id from covered)

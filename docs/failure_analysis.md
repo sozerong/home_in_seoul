@@ -830,3 +830,37 @@
 - 처방과 결과: 운영 넘침 규칙(threads 4로 다시, 결정 111)은 그대로 맞다. 경계가 10/11이므로 threads 8로도 충분할 것으로 보이지만 1회씩이라 규칙을 바꾸지 않는다.
 - 재발 방지: 없음(새 달이 들어올 때 넘침 규칙이 rc 75로 기록한다).
 - 상태: **우회함, 후보 둘 지움, 원인 [확인 필요].**
+- 덧붙임(2026-11-24, 측정 70): `memory_limit`를 10GiB·9GiB로 낮춘 전체 실행에서는 202601이 threads 12로 넘치지 않았다(60.5초, 63.6초). 실패는 16GiB(컨테이너 상한 18GiB의 89%)에서만 났다. 상한 근처에서 장부 밖 메모리와 겹친 것인지는 재지 않았다 [확인 필요].
+
+## F-46. `common.py`에 줄바꿈 글자 대신 실제 줄바꿈이 들어가 DAG 하나가 읽히지 않음 (결정 126 구현, 2026-11-24)
+- 태그: 구현 실수
+- 증상: 재시도 기록 함수(`common.log_recovery`)를 넣은 뒤 DAG 전체를 읽는 검사(`DagBag`)에서 `agent_triage`만 `SyntaxError: unterminated string literal (common.py 57행)`로 실패했다. 나머지 DAG는 읽혔다.
+- 원인: 함수를 Python 스크립트 안의 문자열로 만들어 파일에 끼워 넣었는데, 그 문자열 안의 `"\n"`이 한 번 풀려 파일에 실제 줄바꿈으로 들어갔다. `agent_triage`만 DAG 파일을 읽는 순간 `jobs.agent_job` → `from common import read_env`로 `common`을 불러와 드러났다. 수집 스크립트도 `common`을 불러오므로 이대로 켰다면 다음 수집이 모두 실패했다.
+- 처방과 결과: 해당 줄을 고치고 DAG 10개 모두 오류 없이 읽힘(`import_errors` 비어 있음), `tests.check_retry` 통과(호스트, Airflow 컨테이너).
+- 재발 방지: 공용 모듈을 고친 뒤에는 Airflow 이미지 안에서 `DagBag` 검사를 돌린 다음 켠다. 이번에도 그 검사로 켜기 전에 잡았다.
+- 상태: **고침.**
+
+## F-47. 관문의 "별칭 둘 이상" 검사가 처음 컴파일되자 리니지 추출이 두 번 깨짐 (결정 128 단계 E, 2026-11-27)
+- 태그: 잠복 결함(처음 쓰인 코드 경로)
+- 증상 1: 혼잡도 키 별칭을 넣은 뒤 `lineage.extract --engine spark`가 스키마 추론 단계에서 멈춤. `sqlglot.errors.OptimizeError: Cannot resolve 'k' due to missing source schemas`. dbt build 122개는 통과했다(PostgreSQL은 이 SQL을 문제없이 돌린다).
+- 원인 1: `batch_status_congestion.sql`의 CF1 "같은 묶음의 이름이 한 row에 둘 이상" 검사는 `{% if group | length > 1 %}` 안에 있어 별칭이 없던 동안 한 번도 컴파일되지 않았다(혼잡도·전월세 모두 묶음 길이 1). S1 재현 스크립트(`measure/s1_sql.py`)는 별칭을 넣고 dbt 빌드만 하며 리니지는 추출하지 않는다(그때 관문이 이 검사를 이미 갖고 있었는지는 [확인 필요]). 처음 나온 SQL `(select count(*) from unnest(array[...]) k where r.raw ? k)`에서 `k`는 표 별칭을 값처럼 쓴 PostgreSQL 문법이고, sqlglot의 qualify는 `k`를 컬럼으로 찾다 실패한다.
+- 처방 1: `unnest(...) as k(name) where r.raw ? k.name`. 추출은 끝났으나 회차 54에서 이 파일만 `parse_error: KeyError: ''`(간선 0개). 리니지 추출기(lineage/edges.py)가 함수 출처에 열 별칭이 붙은 하위 쿼리를 풀지 못한다. 관문 판정은 그대로였다(batch_status 차이 0).
+- 처방 2(최종): 하위 쿼리를 없앴다. `((r.raw ? 'DOW_SE')::int + (r.raw ? '요일구분')::int + (r.raw ? '구분')::int) > 1`. 회차 55: 간선 2,779개, 풀지 못한 간선 0. 다시 빌드한 `batch_status`(1,677행), `congestion`, `dong_station`이 바꾸기 전과 두 방향 차이 0. 전월세 관문(`batch_status_rent.sql`)의 같은 줄도 같이 바꿨다.
+- 재발 방지: 매크로의 조건부 분기(`{% if %}`)는 그 조건이 참인 데이터가 생길 때 처음 컴파일된다. 별칭을 더하는 변경 뒤에는 dbt build만 보지 말고 리니지 추출(`ok 아님 0`)까지 본다. 원천 변경 시험 스크립트에도 리니지 추출을 붙이는 것을 고려한다.
+- 상태: **고침.**
+
+## F-48. S1 재현 스크립트가 오늘 전부터 돌지 않았다: 선택 범위와 ②의 기대가 낡음 (결정 128 후속, 2026-11-27)
+- 태그: 측정 코드의 낡음
+- 증상: 결정 128로 바꿔 끼울 글자를 고친 뒤 `measure/s1_sql.py`를 돌리니 ①②③ 모두 종료 코드 1. 처음은 `rent_raw_unknown_keys`, `store_raw_unknown_keys`가 `relation "raw_s1.rent" does not exist`, 두 원본을 뷰로 보이자 `amenity_category_present`가 ERROR(빌드 9분 55초).
+- 원인: 스크립트는 측정 23 때의 모양을 전제했다. (1) `--select stg_dbt source:raw`: 그 뒤 전월세(결정 72)·상가(결정 78) 정제와 원본 시험이 `stg_dbt`와 `source:raw`에 들어와, 혼잡도 원본만 있는 `raw_s1`로는 빌드할 수 없다. (2) ②의 기대 "멈춰야 한다": 결정 75 뒤로 `congestion_raw_keys_present`는 빌드를 멈추는 시험이 아니라 그 배치만 거절하는 관문 검사다. 오늘 바꾼 글자(결정 128)는 세 번째 원인이었을 뿐이다. 이 스크립트를 마지막으로 돌린 날은 [확인 필요].
+- 처방: 선택을 `+congestion +congestion_quarantine source:raw.congestion`(혼잡도 정제와 그 시험 11개)으로 좁히고, ②의 기대를 "빌드 통과, 11-03 배치만 거절(키 검사 포함), 11-03 정제 행 0"으로 바꿨다. 결과는 측정 71 덧붙임: ①②③ 기대대로.
+- 재발 방지: README "원천이 바뀌어도 SQL만 고친다" 줄이 이 스크립트를 재현 명령으로 든다. 재현 명령으로 문서에 적은 스크립트는 관련 설계(관문, 새 출처)가 바뀔 때 함께 돌린다.
+- 상태: **고침.**
+
+## F-49. 결정 126의 DAG 도우미가 CI의 가짜 Airflow에서 읽히지 않아 PR CI가 실패 (2026-12-01)
+- 태그: 시험 환경과 실제 환경의 차이(F-35와 같은 종류)
+- 증상: 브랜치 `ops/2026-11-24`를 처음 push하고 PR #8을 열자 `ci / check`가 push와 pull_request 모두 실패. `tests.test_ui_pipelines`에서 `ModuleNotFoundError: No module named 'airflow.sdk.exceptions'; 'airflow.sdk' is not a package`(dags/api_task.py 10행). 실패 뒤 단계(공개 사이트 시험, dbt parse)는 돌지 않았다.
+- 원인: 이 시험은 Airflow 없이 DAG 파일을 실행하려고 `airflow.sdk` 등을 MagicMock 모듈로 바꿔 끼운다. 결정 126(커밋 c6062a6)이 더한 `dags/api_task.py`는 (1) 가짜 목록에 없는 `airflow.sdk.exceptions`를 불러오고, (2) `BashOperator`를 상속하며(MagicMock 인스턴스는 부모 클래스로 쓸 수 없다), (3) `molit_rent.py`가 그 클래스의 `partial`을 부른다. 결정 126 작업 때는 Airflow 컨테이너에서만 확인했고 이 시험은 돌리지 않았다. 브랜치를 그동안 push하지 않아 CI가 처음 돈 것이 오늘이다.
+- 처방: `tests/test_ui_pipelines.py`의 가짜 목록에 `airflow.sdk.exceptions`를 더하고, `BashOperator`를 MagicMock을 상속한 클래스(클래스에서 `partial`을 부를 수 있음)로 둔다. DockerOperator(F-35)와 같은 방식이다. 새 가상환경에 requirements.txt만 깔아 CI의 단계를 그대로 돌려 확인: 단위 시험 전부, `rent_fingerprint --selftest`, 공개 사이트 사이트만 시험 통과. `dbt parse`는 돌리지 않았다(같은 날 dbt build 122개 통과).
+- 재발 방지: DAG 파일에 새 import나 상속을 더하면 `python -m tests.test_ui_pipelines`를 같이 돌린다. 브랜치를 오래 push하지 않으면 CI가 늦게 돌아 원인 커밋과 발견 사이가 벌어진다(이번에 1주).
+- 상태: **고침**(PR CI 재실행 결과는 push 뒤 확인).

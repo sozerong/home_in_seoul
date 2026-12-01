@@ -184,13 +184,24 @@ def sources_of(files):
     return sorted({s for s in sandbox.SOURCES for f in files if f.rsplit("/", 1)[-1].startswith(s)})
 
 
+def pr_meta(report):
+    """제목, 초안 여부, 라벨(결정 127). 평가 데이터(--data가 real이 아님)로 만든 수정안은 판정과 상관없이 초안으로 열어
+    GitHub이 병합 버튼을 막게 한다. 평가 PR이 main에 합쳐졌다가 되돌린 일이 한 번 있었다(결정 127 상황)."""
+    verdict, evaluation = report.get("verdict"), str(report.get("data")).lower() != "real"
+    labels = {"pass": [], "needs_decision": ["needs-decision"], "fail": []}.get(verdict, []) + (["evaluation"] if evaluation else [])
+    return {"title": f"{'[평가] ' if evaluation else ''}[에이전트] {report['data']}: {verdict}",
+            "draft": evaluation or verdict == "fail", "labels": labels}
+
+
 def pr_text(report):
     """PR 본문(design_agent.md 6절): 신호, 원인, diff, G1~G5 표, 예측과 실제 영향, 시간과 턴. 원본 표본은 넣지 않는다."""
     agent, gates = report.get("agent") or {}, report.get("gates") or {}
     rows = "\n".join(f"| {g} | {'통과' if v.get('ok') else '실패'} | {json.dumps({k: x for k, x in v.items() if k != 'ok'}, ensure_ascii=False)[:300]} |"
                      for g, v in gates.items())
     answer = agent.get("answer") or {}
-    return (f"## 에이전트 수정안: {report['data']} ({report['verdict']})\n\n"
+    note = ("> 평가 데이터로 만든 수정안입니다. 운영 원천에서 온 신호가 아니므로 병합하지 않습니다(초안 PR, 결정 127).\n\n"
+            if str(report.get("data")).lower() != "real" else "")
+    return (f"## 에이전트 수정안: {report['data']} ({report['verdict']})\n\n{note}"
             f"- 신호: {json.dumps(report.get('signal'), ensure_ascii=False)[:800]}\n"
             f"- 원인(에이전트): {answer.get('cause')}\n- 기준 main: {report.get('main')}\n"
             f"- 에이전트 턴 {agent.get('turns')}, 걸린 시간 {report.get('sec')}초\n\n"
@@ -235,9 +246,8 @@ def publish(report, out, wt=None, send=False):
     send: 실데이터 신호(--data real, agent_triage)이거나 --publish. 평가 사례를 돌릴 때마다 PR이 열리지 않게 한다."""
     import requests
     verdict = report.get("verdict")
-    labels = {"pass": [], "needs_decision": ["needs-decision"], "fail": []}.get(verdict, [])
-    pr = {"title": f"[에이전트] {report['data']}: {verdict}", "head": report.get("branch"), "base": "main",
-          "draft": verdict == "fail", "labels": labels, "body": pr_text(report)}
+    pr = pr_meta(report) | {"head": report.get("branch"), "base": "main", "body": pr_text(report)}
+    labels = pr["labels"]
     head = f"[에이전트] {report['data']} 신호 {','.join((report.get('signal') or {}).get('sources', []))}: 판정 {verdict}."
     slack = {"text": f"{head} PR: (dry-run, {out.relative_to(ROOT)}/pr.json)"}
     token, hook = os.environ.get("GITHUB_TOKEN"), os.environ.get("SLACK_WEBHOOK_URL")
@@ -403,6 +413,10 @@ def selftest():
     assert github_repo("https://github.com/a/b.git\n") == github_repo("git@github.com:a/b.git") == github_repo("https://github.com/a/b") == "a/b"
     env = github_auth_env("tok-123")  # 토큰은 base64 헤더로만, 평문으로는 어디에도 없다
     assert "tok-123" not in json.dumps({k: v for k, v in env.items() if k.startswith("GIT_CONFIG")}) and env["GIT_CONFIG_COUNT"] == "1"
+    ev, real = pr_meta({"data": "S1", "verdict": "pass"}), pr_meta({"data": "real", "verdict": "pass"})
+    assert ev["draft"] and ev["title"].startswith("[평가]") and "evaluation" in ev["labels"] and "평가 데이터" in body
+    assert not real["draft"] and real["labels"] == [] and pr_meta({"data": "real", "verdict": "fail"})["draft"]
+    assert "평가 데이터" not in pr_text({"data": "real", "verdict": "pass", "gates": {}})
     print("selftest 통과")
 
 

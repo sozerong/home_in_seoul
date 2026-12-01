@@ -14,7 +14,7 @@ from pathlib import Path
 
 import requests
 
-from common import ROOT, read_env
+from common import ROOT, PermanentError, log_recovery, read_env, run_main
 
 SERVICES = {"offi": "RTMSDataSvcOffiRent", "rh": "RTMSDataSvcRHRent"}
 ROWS_PER_PAGE = 1000
@@ -24,20 +24,23 @@ PAUSE_SECONDS = 0.5
 
 def get_page(service, params):
     url = f"https://apis.data.go.kr/1613000/{service}/get{service}"
+    errors = []
     for attempt in range(1, MAX_TRIES + 1):
         try:
             resp = requests.get(url, params=params, timeout=30)
         except (requests.ConnectionError, requests.Timeout) as e:
-            error = type(e).__name__  # 예외 메시지에는 키가 든 URL이 있어 이름만 남긴다
+            errors.append(type(e).__name__)  # 예외 메시지에는 키가 든 URL이 있어 이름만 남긴다
         else:
             if resp.status_code == 200:
+                if errors:
+                    log_recovery("molit_rent", attempt, errors)
                 return resp.content
             if resp.status_code < 500 and resp.status_code != 429:
-                raise RuntimeError(f"HTTP {resp.status_code} (영구 오류): {resp.text[:300]}")
-            error = f"HTTP {resp.status_code}"
+                raise PermanentError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+            errors.append(f"HTTP {resp.status_code}")
         if attempt < MAX_TRIES:
             time.sleep(2 ** attempt)
-    raise RuntimeError(f"{MAX_TRIES}번 시도 후 실패: {error}")
+    raise RuntimeError(f"{MAX_TRIES}번 시도 후 실패: {errors[-1]}")
 
 
 def check(body):
@@ -48,7 +51,7 @@ def check(body):
         raise RuntimeError(f"XML이 아닌 응답: {body[:300]!r}")
     code = root.findtext("header/resultCode")
     if code != "000":
-        raise RuntimeError(f"API 오류 resultCode={code}: {body[:300]!r}")
+        raise PermanentError(f"API 오류 resultCode={code}: {body[:300]!r}")
     return int(root.findtext("body/totalCount")), len(root.findall("body/items/item"))
 
 
@@ -90,4 +93,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    run_main(main)

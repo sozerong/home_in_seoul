@@ -8,7 +8,7 @@ with rent_raw as (  -- F1(1) 쓰는 키 없음 또는 별칭 둘 이상
            {%- for group in rent_used_keys(kind) %}
               or (r.source_type = '{{ kind }}' and not (r.raw ?| array['{{ group | join("', '") }}']))
               {%- if group | length > 1 %}
-              or (r.source_type = '{{ kind }}' and (select count(*) from unnest(array['{{ group | join("', '") }}']) k where r.raw ? k) > 1)
+              or (r.source_type = '{{ kind }}' and ({% for k in group %}(r.raw ? '{{ k }}')::int{{ " + " if not loop.last }}{% endfor %}) > 1)
               {%- endif %}
            {%- endfor %}
            {%- endfor %}) as missing_keys

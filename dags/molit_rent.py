@@ -3,13 +3,13 @@
 매주 월요일 13:00(한국 시간)에 돈다(PC가 켜져 있는 시간, 결정 34). data interval이 끝나는 달의 **전달부터 N개월**을 서울 25개 구 x 2개 출처로
 다시 받아 원본 표(raw.rent)에 넣는다. 정제는 wh_load의 dbt가 한다(결정 72). N은 Airflow Variable `rent_recent_months`(없으면 3). 이번 달은 아직 진행 중이라 뺀다.
 작업 하나 = 처리 단위 하나 (출처, 구, 계약년월). 실패하면 그 칸만 다시 돌린다.
-재시도는 스크립트 안에서만 한다(일시 오류만 3번). Airflow 재시도는 0번이라, 여기 도착한 실패는 바로 드러난다.
+재시도(결정 126): 스크립트가 일시 오류를 3번 시도하고, 다 쓰면 Airflow가 5분 뒤 2번 더 돌린다. 영구 오류(종료 코드 3)는 재시도 없이 바로 실패한다(dags/api_task.py).
 """
 import pendulum
-from airflow.providers.standard.operators.bash import BashOperator
 from airflow.sdk import DAG, Variable, task
 
 from alerting import notify_failure
+from api_task import RETRY_ARGS, ApiBashOperator
 from assets import RAW_RENT
 
 SEOUL_GU = ["11110", "11140", "11170", "11200", "11215", "11230", "11260", "11290", "11305", "11320",
@@ -47,8 +47,9 @@ with DAG(
         months = [this_month.subtract(months=i).format("YYYYMM") for i in range(1, n + 1)]
         return [{"KIND": kind, "GU": gu, "YM": ym} for ym in months for kind in KINDS for gu in SEOUL_GU]
 
-    cells = BashOperator.partial(
+    cells = ApiBashOperator.partial(
         task_id="collect_and_clean",
+        **RETRY_ARGS,
         bash_command=COMMAND,
         append_env=True,  # 컨테이너의 환경 변수(DATABASE_URL 등)를 지우지 않고 KIND, GU, YM만 더한다
         max_active_tis_per_dagrun=4,  # 공공데이터포털에 한꺼번에 몰리지 않게
